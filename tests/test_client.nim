@@ -124,6 +124,25 @@ suite "best-tempmail":
     check (getMonoTime() - t).inMilliseconds >= 2400
     check waited() > 1
 
+  test "a short 429 during a wait pauses and keeps waiting; a long one raises":
+    reset(%*[route("GET", "/wait",
+                   js(429, %*{"error": "Too many concurrent wait requests."}, %*{"Retry-After": "1"}),
+                   js(200, %*{"message": summary})),
+             route("GET", "/messages", listing())])
+    var t = getMonoTime()
+    check c.waitForMessage(Addr, 10.0).id == "m1"
+    check (getMonoTime() - t).inMilliseconds >= 900
+    check waited() == 2
+    reset(%*[route("GET", "/wait", js(429, %*{"error": "Daily limit reached."}, %*{"Retry-After": "3600"})),
+             route("GET", "/messages", listing())])
+    t = getMonoTime()
+    try:
+      discard c.waitForMessage(Addr, 10.0)
+      fail()
+    except ApiError as e:
+      check e.status == 429
+    check (getMonoTime() - t).inMilliseconds < 2000
+
   test "waitForCode raises when no code could be extracted":
     reset(%*[route("GET", "/otp", js(200, %*{"message_id": "m1", "code": nil, "confidence": "none"})),
              route("GET", "/messages", listing(summary))])

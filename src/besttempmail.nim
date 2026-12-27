@@ -16,6 +16,8 @@ const
   DefaultBaseUrl* = "https://api.best-tempmail.com/v1"
   MaxServerWait = 50
   PollIntervalMs = 2000
+  DefaultBackoff = 5   ## seconds, when a 429 inside a wait gives no Retry-After
+  MaxBackoff = 30      ## a longer Retry-After is a real limit: raise it
   Filters* = ["from", "subject", "q", "to", "body", "exclude_from", "exclude_subject",
               "attachment_name", "attachment_type", "has_attachments", "has_code", "has_link",
               "since", "until"]
@@ -226,18 +228,34 @@ proc waitForMessage*(c: TempMailClient, address: string, timeoutSeconds = 60.0,
   let start = getMonoTime()
   let deadline = start + initDuration(milliseconds = int(timeoutSeconds * 1000))
 
-  let first = c.call(HttpGet, path & "/messages", q){"messages"}
-  if first != nil and first.len > 0: return toSummary(first[0])
+  # A short 429 inside a wait (for example too many waits open on one key)
+  # means "try again in a moment", not "give up". Longer limits still raise.
+  # Returns nil after pausing when the server said it is busy.
+  proc attempt(p: string, query: seq[(string, string)]): JsonNode =
+    try:
+      result = c.call(HttpGet, p, query)
+    except ApiError as e:
+      let pause = if e.retryAfter >= 0: e.retryAfter else: DefaultBackoff
+      if e.status != 429 or pause > MaxBackoff: raise
+      let leftMs = (deadline - getMonoTime()).inMilliseconds
+      if leftMs > 0: sleep(int(min(leftMs, pause * 1000)))
+      result = nil
+
+  let first = attempt(path & "/messages", q)
+  if first != nil and first.hasKey("messages") and first["messages"].len > 0:
+    return toSummary(first["messages"][0])
 
   while getMonoTime() < deadline:
     let leftMs = (deadline - getMonoTime()).inMilliseconds
     if filtered:
       sleep(int(min(leftMs, PollIntervalMs)))
-      let page = c.call(HttpGet, path & "/messages", q){"messages"}
-      if page != nil and page.len > 0: return toSummary(page[0])
+      let page = attempt(path & "/messages", q)
+      if page != nil and page.hasKey("messages") and page["messages"].len > 0:
+        return toSummary(page["messages"][0])
     else:
       let secs = clamp(int(ceil(leftMs.float / 1000.0)), 1, MaxServerWait)
-      let w = c.call(HttpGet, path & "/wait", @[("timeout", $secs)])
+      let w = attempt(path & "/wait", @[("timeout", $secs)])
+      if w == nil: continue
       let timedOut = w.hasKey("timed_out") and w["timed_out"].kind == JBool and w["timed_out"].getBool
       if not timedOut and w.hasKey("message") and w["message"].kind == JObject: return toSummary(w["message"])
   let waited = (getMonoTime() - start).inMilliseconds.float / 1000.0
