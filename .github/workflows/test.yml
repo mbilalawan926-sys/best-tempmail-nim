@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           python tests/mock_server.py 8765 &
-          sleep 2
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:8765/__mock/requests && break; sleep 1; done  # wait until the mock answers
           nim c -r --hints:off -d:ssl tests/test_client.nim
       - name: live check compiles
         run: nim c --hints:off -d:ssl -o:livecheck examples/live_check.nim
