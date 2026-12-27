@@ -1,0 +1,55 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  mocked:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, nim: stable }
+          - { os: ubuntu-latest, nim: "1.6.x" }
+          - { os: macos-latest, nim: stable }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: ${{ matrix.nim }}
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: tests against the mock API
+        shell: bash
+        run: |
+          python tests/mock_server.py 8765 &
+          sleep 2
+          nim c -r --hints:off -d:ssl tests/test_client.nim
+      - name: live check compiles
+        run: nim c --hints:off -d:ssl -o:livecheck examples/live_check.nim
+
+  live:
+    name: live API
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: stable
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: the secret must be present
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: |
+          if [ -z "$BTM_API_KEY" ]; then echo "::error::BEST_TEMPMAIL_KEY is not set on this repository."; exit 1; fi
+      - name: live check
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: nim c -r --hints:off -d:ssl examples/live_check.nim

@@ -1,0 +1,4 @@
+tests/test_client
+examples/live_check
+livecheck
+nimcache/
